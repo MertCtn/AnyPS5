@@ -1208,9 +1208,7 @@ std::uint32_t PackImageTexel(SpirvValueEmitContext& ctx, const ImageEmitAccess& 
     if (info.format == IrBufferFormat::Format6E4Float) {
         ctx.Fail(access.inst, "stores a 10_10_10_2 float image, which is not implemented");
     }
-    if (info.type == SpirvFormatComponentType::Uscaled || info.type == SpirvFormatComponentType::Sscaled) {
-        ctx.Fail(access.inst, "stores a converted scaled image, which is not implemented");
-    }
+    const bool sscaled = info.type == SpirvFormatComponentType::Sscaled;
     const bool unorm = info.type == SpirvFormatComponentType::Unorm || info.type == SpirvFormatComponentType::Float;
     if (unorm) {
         RequireConvertedUnormAccess(ctx, access, info);
@@ -1220,7 +1218,14 @@ std::uint32_t PackImageTexel(SpirvValueEmitContext& ctx, const ImageEmitAccess& 
         const auto value = state.module.AllocateId();
         state.module.AddFunction(spv::OpCompositeExtract, TypeU32(state), value, texel, component);
         auto clamped = value;
-        if (unorm) {
+        if (sscaled && info.componentBits[component] < 32u) {
+            const auto bits = info.componentBits[component];
+            const auto low = ConstantI32(state, -(static_cast<std::int32_t>(1u << (bits - 1u))));
+            const auto high = ConstantI32(state, static_cast<std::int32_t>((1u << (bits - 1u)) - 1u));
+            const auto clampedI32 = state.module.AllocateId();
+            state.module.AddFunction(spv::OpExtInst, TypeI32(state), clampedI32, GlslStd450(state), GLSLstd450SClamp, Unary(state, spv::OpBitcast, TypeI32(state), value), low, high);
+            clamped = Binary(state, spv::OpBitwiseAnd, TypeU32(state), Unary(state, spv::OpBitcast, TypeU32(state), clampedI32), ConstantU32(state, (1u << bits) - 1u));
+        } else if (unorm) {
             if (access.mem.dataBits == 16u) clamped = Unary(state, spv::OpBitcast, TypeU32(state), EmitF16BitsToF32(state, value));
             clamped = EmitFormatStoreComponent(state, info, component, clamped);
         } else {
