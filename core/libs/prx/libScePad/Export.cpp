@@ -15,6 +15,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libScePad/include/Pad.hpp"
 #include "prx/libScePad/include/PadState.hpp"
+#include "prx/libSceMbus/include/Api.hpp"
 
 static_assert(sizeof(PadVrControllerData) == 104);
 static_assert(offsetof(PadVrControllerData, triggers) == 8);
@@ -93,12 +94,27 @@ constexpr std::size_t PAD_LEONARDO_UNIQUE_DATA_SIZE = 0x18;
 constexpr std::uint32_t PAD_HISTORY_BUFFER_SIZE = 0x960;
 constexpr std::int32_t PAD_OPEN_EXT2_PARAM_SIZE = 0x10;
 constexpr int PAD_DEVICE_SLOT_COUNT = 24;
+constexpr int PAD_DEVICE_HANDLE_BASE = 0x100;
 
-std::array<std::atomic_bool, PAD_DEVICE_SLOT_COUNT> g_deviceSlotUsed{};
-std::array<std::uint64_t, PAD_DEVICE_SLOT_COUNT> g_deviceSlotIds{};
-std::array<std::int32_t, PAD_DEVICE_SLOT_COUNT> g_deviceSlotTypes{};
-std::array<std::int32_t, PAD_DEVICE_SLOT_COUNT> g_deviceSlotIndexes{};
+struct PadDeviceSlot {
+    std::int32_t handle;
+    std::uint64_t deviceId;
+    std::int32_t type;
+    std::int32_t index;
+};
+
+std::array<PadDeviceSlot, PAD_DEVICE_SLOT_COUNT> g_deviceSlots{};
+std::int32_t g_nextDeviceHandle = PAD_DEVICE_HANDLE_BASE;
 std::mutex g_deviceSlotMutex{};
+
+int EmulateDeviceIoctlOpen() {
+    return g_nextDeviceHandle++;
+}
+
+int EmulateDeviceIoctlRelease(std::int32_t handle) {
+    static_cast<void>(handle);
+    return 0;
+}
 
 void WriteDefaultData(PadData* data) {
     std::memset(data, 0, sizeof(*data));
@@ -150,6 +166,21 @@ static_assert(sizeof(PadMotionSensorPosition) == 12);
 extern "C" {
 
 int APS5_VABI scePadClose_nid_postfix(int handle) {
+ int deviceHandle = 0;
+ {
+  std::lock_guard lock(g_deviceSlotMutex);
+  for (auto& slot : g_deviceSlots) {
+   if (slot.handle == 0 || slot.handle != handle) continue;
+   deviceHandle = slot.handle;
+   slot = {};
+   break;
+  }
+ }
+ if (deviceHandle != 0) {
+  const int mbusResult = sceMbusRemoveHandle(0, deviceHandle);
+  if (mbusResult < 0) return mbusResult;
+  return EmulateDeviceIoctlRelease(deviceHandle);
+ }
  if (RemoteHandle(handle)) {
   g_remoteOpened = false;
   return PAD_OK;
@@ -715,18 +746,29 @@ int APS5_VABI scePadOpenExt2(std::int32_t userId, std::int32_t paramSize, const 
 
 int APS5_VABI scePadDeviceOpen(std::uint64_t deviceId, std::int32_t type, std::int32_t index) {
     if (!Pad::IsInitialized()) return PAD_ERROR_NOT_INITIALIZED;
+    PadDeviceSlot* slot = nullptr;
     {
         std::lock_guard lock(g_deviceSlotMutex);
-        for (int slot = 0; slot < PAD_DEVICE_SLOT_COUNT; ++slot) {
-            if (g_deviceSlotUsed[slot].load(std::memory_order_relaxed)) continue;
-            g_deviceSlotUsed[slot].store(true, std::memory_order_relaxed);
-            g_deviceSlotIds[slot] = deviceId;
-            g_deviceSlotTypes[slot] = type;
-            g_deviceSlotIndexes[slot] = index;
-            NotImplemented_nid_no_patch(__func__);
+        for (auto& candidate : g_deviceSlots) {
+            if (candidate.handle != 0) continue;
+            slot = &candidate;
+            slot->deviceId = deviceId;
+            slot->type = type;
+            slot->index = index;
+            slot->handle = EmulateDeviceIoctlOpen();
+            break;
         }
+        if (slot == nullptr) return PAD_ERROR_ALREADY_OPENED;
     }
-    return PAD_ERROR_ALREADY_OPENED;
+    const int mbusResult = sceMbusAddHandleByDeviceId(0, slot->handle, deviceId, static_cast<std::uint32_t>(index), static_cast<std::uint32_t>(type), 0);
+    if (mbusResult < 0) {
+        const int handle = slot->handle;
+        EmulateDeviceIoctlRelease(handle);
+        std::lock_guard lock(g_deviceSlotMutex);
+        *slot = {};
+        return mbusResult;
+    }
+    return slot->handle;
 }
 
 int APS5_VABI scePadGetDataInternal(std::uint8_t port, PadData* data) {

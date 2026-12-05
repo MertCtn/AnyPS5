@@ -48,11 +48,6 @@ int APS5_VABI sceMbusAddHandle(std::uint32_t deviceClass, std::int32_t handle, s
     return 0;
 }
 
-int APS5_VABI sceMbusAddHandleByDeviceId(std::uint32_t deviceClass, std::int32_t handle, std::uint64_t deviceId, std::uint32_t first, std::uint32_t second, std::uint32_t third) {
-    NotImplemented_nid_no_patch(__func__);
-    return 0;
-}
-
 int APS5_VABI sceMbusAddHandleByUserId(std::uint32_t deviceClass, std::int32_t handle, std::int32_t userId, std::int32_t first, std::int32_t second, std::int32_t third) {
     NotImplemented_nid_no_patch(__func__);
     return 0;
@@ -481,11 +476,6 @@ int APS5_VABI sceMbusReleaseControl(std::uint64_t control) {
 }
 
 int APS5_VABI sceMbusRemoveCameraAppModuleFocus() {
-    NotImplemented_nid_no_patch(__func__);
-    return 0;
-}
-
-int APS5_VABI sceMbusRemoveHandle(std::int32_t deviceClass, std::int32_t handle) {
     NotImplemented_nid_no_patch(__func__);
     return 0;
 }

@@ -7,6 +7,8 @@
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 
+#include <map>
+#include <mutex>
 #include <string>
 
 static_assert(sizeof(DeviceServiceThreadParam) == 16);
@@ -14,6 +16,26 @@ static_assert(offsetof(DeviceServiceThreadParam, priority) == 8);
 static_assert(sizeof(DeviceServiceInitParam) == 16);
 static_assert(offsetof(DeviceServiceInitParam, threadParam) == 8);
 static_assert(sizeof(DeviceServiceUsageFilter) == 6);
+
+namespace {
+
+struct MbusHandleRegistration {
+    std::uint32_t deviceClass;
+    std::int32_t handle;
+    std::uint64_t deviceId;
+    std::uint32_t first;
+    std::uint32_t second;
+    std::uint32_t third;
+};
+
+std::mutex g_mbusHandleMutex{};
+std::map<std::int64_t, MbusHandleRegistration> g_mbusHandles{};
+
+std::int64_t MbusHandleKey(std::int32_t deviceClass, std::int32_t handle) {
+    return (static_cast<std::int64_t>(deviceClass) << 32) | static_cast<std::uint32_t>(handle);
+}
+
+} // namespace
 
 extern "C" {
 
@@ -82,6 +104,19 @@ std::int32_t APS5_VABI sceDeviceServiceQueryDeviceInfo_(std::int32_t deviceClass
 }
 
 std::int32_t APS5_VABI sceDeviceServiceGetGeneration(void) {
+    return 0;
+}
+
+int APS5_VABI sceMbusAddHandleByDeviceId(std::uint32_t deviceClass, std::int32_t handle, std::uint64_t deviceId, std::uint32_t first, std::uint32_t second, std::uint32_t third) {
+    const MbusHandleRegistration registration{deviceClass, handle, deviceId, first, second, third};
+    std::lock_guard lock(g_mbusHandleMutex);
+    g_mbusHandles[MbusHandleKey(deviceClass, handle)] = registration;
+    return 0;
+}
+
+int APS5_VABI sceMbusRemoveHandle(std::int32_t deviceClass, std::int32_t handle) {
+    std::lock_guard lock(g_mbusHandleMutex);
+    g_mbusHandles.erase(MbusHandleKey(deviceClass, handle));
     return 0;
 }
 
