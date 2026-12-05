@@ -891,9 +891,55 @@ void CheckScaledPacked32(AgcDriver::VulkanDevice& device, std::uint8_t* texels, 
         check(SwizzleXYZW, 0x3u, "load DMASK through an identity DST_SEL that selects the missing W");
     }
     alignas(256) static constexpr auto storeAll = StoreCode(0xfu, 0u);
+    auto* written = texels + StoreOffset;
+    std::fill_n(written - 16, Threads * 4u + 32u, std::uint8_t{0xa5});
+    std::array<std::uint32_t, Threads> expectedStore{};
     Input.fill(0u);
-    RequireRefused(device, storeAll, texels + StoreOffset, SwizzleXYZW, BufferDescriptor(Input.data(), static_cast<std::uint32_t>(Input.size() * 4u)), "converted scaled image", label + " store", format);
-    std::cout << label << " loads and samples passed, stores refused\n";
+    for (std::uint32_t tid = 0u; tid < Threads; ++tid) {
+        std::uint32_t packed = 0u;
+        for (std::uint32_t component = 0u; component < layout.components; ++component) {
+            const auto width = layout.widths[component];
+            const auto offset = layout.offsets[component];
+            std::uint32_t raw = 0u;
+            if (!sscaled) {
+                const auto maximum = (1u << width) - 1u;
+                const std::array<std::uint32_t, 8> cases{0u, 1u, maximum / 2u, maximum - 1u, maximum, maximum + 1u, 0xffffffffu, 0x80000000u};
+                raw = cases[(tid + component * 3u) % cases.size()];
+                const auto clamped = raw < maximum ? raw : maximum;
+                packed |= clamped << offset;
+                Input[tid * 4u + component] = raw;
+            } else {
+                const auto low = -static_cast<std::int32_t>(1u << (width - 1u));
+                const auto high = static_cast<std::int32_t>((1u << (width - 1u)) - 1u);
+                const std::array<std::int32_t, 9> cases{0, 1, -1, low, low - 1, high, high + 1, 0x7fffffff, static_cast<std::int32_t>(0x80000000u)};
+                const auto input = cases[(tid + component * 3u) % cases.size()];
+                raw = std::bit_cast<std::uint32_t>(input);
+                const auto clamped = input < low ? low : input > high ? high : input;
+                packed |= (static_cast<std::uint32_t>(clamped) & ((1u << width) - 1u)) << offset;
+                Input[tid * 4u + component] = raw;
+            }
+        }
+        if (layout.components == 3u) Input[tid * 4u + 3u] = tid & 1u ? 0xdeadbeefu : 0u;
+        expectedStore[tid] = packed;
+    }
+    Run(device, storeAll, TextureDescriptor(written, format, SwizzleXYZW, Threads), BufferDescriptor(Input.data(), static_cast<std::uint32_t>(Input.size() * 4u)), 1);
+    AgcDriver::Graphics::StorageTexture::FlushPending(reinterpret_cast<std::uintptr_t>(written), Threads * 4u, nullptr, "test");
+    device.WaitIdle();
+    Require(std::all_of(written - 16, written, [](auto byte) { return byte == 0xa5; }) && std::all_of(written + Threads * 4u, written + Threads * 4u + 16u, [](auto byte) { return byte == 0xa5; }), label + " store changed guard bytes");
+    for (std::uint32_t tid = 0u; tid < Threads; ++tid) {
+        std::uint32_t actual = 0u;
+        std::memcpy(&actual, written + tid * 4u, 4u);
+        Require(actual == expectedStore[tid], label + " store texel " + std::to_string(tid) + " is " + Hex(actual) + ", expected " + Hex(expectedStore[tid]));
+    }
+    Run(device, LoadXyzw, TextureDescriptor(written, format, SwizzleXYZW, Threads), {}, 1);
+    for (std::uint32_t tid = 0u; tid < Threads; ++tid) {
+        for (std::uint32_t channel = 0u; channel < layout.components; ++channel) {
+            const auto expected = ScaledSelected(expectedStore[tid], layout, 4u + channel, sscaled);
+            const auto actual = Output[tid * 4u + channel];
+            Require(actual == expected.bits, label + " load after store texel " + std::to_string(tid) + " channel " + std::to_string(channel) + " is " + Hex(actual) + ", expected " + Hex(expected.bits));
+        }
+    }
+    std::cout << label << " loads, samples and stores passed\n";
 }
 
 void CheckPacked16(AgcDriver::VulkanDevice& device, std::uint8_t* texels, std::uint32_t format) {
